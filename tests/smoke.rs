@@ -1,0 +1,281 @@
+//! End-to-end test through the MCP protocol against the live Teetsh API.
+//!
+//! Needs a valid token, so it is ignored by default:
+//!     cargo test --test smoke -- --ignored --nocapture
+//!
+//! It writes ONLY to the class named by TEST_CLASSE (default "TEST CLASSE"),
+//! and checks that writes to REAL_CLASSE (default "CP") are refused by the guard.
+
+use rmcp::{
+    ServiceExt,
+    model::CallToolRequestParams,
+    service::{RoleClient, RunningService},
+    transport::{ConfigureCommandExt, TokioChildProcess},
+};
+use serde_json::{Value, json};
+
+struct Ctx {
+    client: RunningService<RoleClient, ()>,
+    fails: usize,
+}
+
+impl Ctx {
+    async fn call(&mut self, name: &'static str, args: Value, expect_error: bool) -> Value {
+        let res = self
+            .client
+            .call_tool(
+                CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .expect("transport error");
+        let text = res
+            .content
+            .first()
+            .and_then(|c| c.as_text())
+            .map(|t| t.text.clone())
+            .unwrap_or_default();
+        let is_err = res.is_error.unwrap_or(false);
+        let bad = is_err != expect_error;
+        if bad {
+            self.fails += 1;
+        }
+        let short: String = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(200)
+            .collect();
+        println!(
+            "{} {name}{}: {short}",
+            if bad { "✗" } else { "✓" },
+            if expect_error {
+                " (expect refusal)"
+            } else {
+                ""
+            }
+        );
+        serde_json::from_str(&text).unwrap_or(Value::String(text))
+    }
+
+    fn check(&mut self, ok: bool, what: &str) {
+        if !ok {
+            self.fails += 1;
+            println!("✗ {what}");
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "hits the live Teetsh API; run with --ignored"]
+async fn smoke() -> anyhow::Result<()> {
+    let test = std::env::var("TEST_CLASSE").unwrap_or_else(|_| "TEST CLASSE".into());
+    let real = std::env::var("REAL_CLASSE").unwrap_or_else(|_| "CP".into());
+    let guard = test.clone();
+    let transport = TokioChildProcess::new(
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_teetsh-mcp")).configure(move |cmd| {
+            cmd.env("TEETSH_WRITE_SCHOOLS", &guard);
+        }),
+    )?;
+    let client = ().serve(transport).await?;
+    let tools = client.list_all_tools().await?;
+    println!("{} tools", tools.len());
+    let mut t = Ctx { client, fails: 0 };
+
+    t.call("teetsh_list_classes", json!({}), false).await;
+    let tags = t
+        .call("teetsh_list_matieres", json!({ "classe": test }), false)
+        .await;
+    t.call(
+        "teetsh_get_cahier_journal",
+        json!({ "classe": real, "from": "2026-11-23" }),
+        false,
+    )
+    .await;
+    t.call(
+        "teetsh_get_emploi_du_temps",
+        json!({ "classe": real }),
+        false,
+    )
+    .await;
+
+    // cahier journal on TEST
+    let day = "2026-12-02";
+    let created = t
+        .call(
+            "teetsh_create_seance",
+            json!({
+                "classe": test, "start": format!("{day}T09:00"), "duree_min": 45, "titre": "MCP smoke test",
+                "contenu": "Découverte\n\n- point 1\n- point 2", "matiere": tags[0]["titre"],
+            }),
+            false,
+        )
+        .await;
+    let sid = created["created"][0]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    t.call(
+        "teetsh_update_seance",
+        json!({ "classe": test, "seance_id": sid, "date": day, "titre": "MCP smoke test (modifiée)", "start": format!("{day}T10:15"), "duree_min": 30 }),
+        false,
+    )
+    .await;
+    t.call(
+        "teetsh_set_day_status",
+        json!({ "classe": test, "date": day, "statut": "done" }),
+        false,
+    )
+    .await;
+    let read = t
+        .call(
+            "teetsh_get_cahier_journal",
+            json!({ "classe": test, "from": day }),
+            false,
+        )
+        .await;
+    let s = &read["seances"][0];
+    t.check(
+        s["debut"] == "10:15"
+            && s["fin"] == "10:45"
+            && s["statut"] == "done"
+            && s["contenu"] == "Découverte\n\n- point 1\n- point 2",
+        "cahier journal readback mismatch",
+    );
+    t.call(
+        "teetsh_delete_seance",
+        json!({ "classe": test, "seance_id": sid }),
+        false,
+    )
+    .await;
+    let after = t
+        .call(
+            "teetsh_get_cahier_journal",
+            json!({ "classe": test, "from": day }),
+            false,
+        )
+        .await;
+    t.check(
+        after["seances"].as_array().is_some_and(|a| a.is_empty()),
+        "séance not deleted",
+    );
+
+    // guard: writes to the real class must be refused
+    t.call("teetsh_create_seance", json!({ "classe": real, "start": format!("{day}T09:00"), "duree_min": 5, "titre": "should not exist" }), true).await;
+    t.call(
+        "teetsh_add_eleves",
+        json!({ "classe": real, "eleves": [{ "prenom": "X", "nom": "Y" }] }),
+        true,
+    )
+    .await;
+
+    // élèves on TEST
+    let added = t.call("teetsh_add_eleves", json!({ "classe": test, "eleves": [{ "prenom": "Alice", "nom": "Mcp", "genre": "F" }] }), false).await;
+    let eid = added["added"][0]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    t.call(
+        "teetsh_update_eleve",
+        json!({ "classe": test, "eleve_id": eid, "commentaire": "test MCP" }),
+        false,
+    )
+    .await;
+    let list = t
+        .call("teetsh_list_eleves", json!({ "classe": test }), false)
+        .await;
+    t.check(
+        list[0]["commentaire"] == "test MCP",
+        "élève update not visible",
+    );
+    t.call(
+        "teetsh_delete_eleve",
+        json!({ "classe": test, "eleve_id": eid }),
+        false,
+    )
+    .await;
+
+    // séquences (account-wide): throwaway, then delete
+    let seq = t
+        .call(
+            "teetsh_create_sequence",
+            json!({ "titre": "MCP smoke test séquence", "niveaux": ["CP"] }),
+            false,
+        )
+        .await;
+    let seq_id = seq["id"].as_str().unwrap_or_default().to_string();
+    let fiche = t
+        .call(
+            "teetsh_create_fiche_de_prep",
+            json!({ "sequence_id": seq_id, "titre": "Séance 1", "phases": [
+                { "titre": "Découverte", "duree_min": 15, "contenu": "Lecture de l'album" },
+                { "titre": "Trace écrite", "duree_min": 10 } ] }),
+            false,
+        )
+        .await;
+    t.check(
+        fiche["created"]["duree_totale_min"] == 25,
+        "fiche phases not saved",
+    );
+    let fid = fiche["created"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    t.call(
+        "teetsh_update_fiche_de_prep",
+        json!({ "sequence_id": seq_id, "fiche_id": fid, "titre": "Séance 1 (v2)" }),
+        false,
+    )
+    .await;
+    t.call(
+        "teetsh_update_sequence",
+        json!({ "sequence_id": seq_id, "titre": "MCP smoke test séquence (v2)" }),
+        false,
+    )
+    .await;
+    let got = t
+        .call(
+            "teetsh_get_sequence",
+            json!({ "sequence_id": seq_id }),
+            false,
+        )
+        .await;
+    t.check(
+        got["titre"] == "MCP smoke test séquence (v2)"
+            && got["fiches_de_prep"][0]["titre"] == "Séance 1 (v2)"
+            && got["fiches_de_prep"][0]["phases"][0]["contenu"] == "Lecture de l'album",
+        "séquence readback mismatch",
+    );
+    t.call(
+        "teetsh_delete_sequence",
+        json!({ "sequence_id": seq_id }),
+        false,
+    )
+    .await;
+
+    // raw API
+    let p = t
+        .call("teetsh_class_api_path", json!({ "classe": test }), false)
+        .await;
+    t.call(
+        "teetsh_api_request",
+        json!({ "method": "GET", "path": format!("{}/periodes", p["path"].as_str().unwrap()) }),
+        false,
+    )
+    .await;
+    let rp = t
+        .call("teetsh_class_api_path", json!({ "classe": real }), false)
+        .await;
+    t.call(
+        "teetsh_api_request",
+        json!({ "method": "POST", "path": format!("{}/cahier-journal/seances", rp["path"].as_str().unwrap()), "body": { "seances": [] } }),
+        true,
+    )
+    .await;
+
+    let fails = t.fails;
+    t.client.cancel().await?;
+    assert_eq!(fails, 0, "{fails} smoke-test failure(s)");
+    println!("\nALL OK");
+    Ok(())
+}
