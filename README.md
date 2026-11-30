@@ -4,18 +4,18 @@ Unofficial [MCP](https://modelcontextprotocol.io) server for [Teetsh](https://ap
 
 Teetsh's official MCP (`mcp.teetsh.com`) is beta-only for now, so this server talks to the same API the Teetsh web app uses (`https://api.teetsh.com/v0`) with your own session.
 
-## Quick start (macOS, Windows, Linux)
+## Quick start (Windows, Linux, macOS)
 
 1. **Download** the binary for your computer from the [latest release](https://github.com/Pixselve/teetsh-mcp/releases/latest) and put it somewhere permanent (e.g. `~/bin/teetsh-mcp`, or `C:\Tools\teetsh-mcp.exe` on Windows; you can rename it):
 
    | Computer | File |
    |---|---|
-   | Mac (Apple Silicon) | `teetsh-mcp-aarch64-apple-darwin` |
-   | Mac (Intel) | `teetsh-mcp-x86_64-apple-darwin` |
    | Windows | `teetsh-mcp-x86_64-pc-windows-msvc.exe` |
    | Linux | `teetsh-mcp-x86_64-unknown-linux-musl` (or `aarch64-…`) |
 
-   On macOS, make it runnable first: `chmod +x teetsh-mcp && xattr -d com.apple.quarantine teetsh-mcp`.
+   On Linux, make it runnable first: `chmod +x teetsh-mcp`.
+
+   **macOS**: no prebuilt binary; build it with [Rust](https://rustup.rs) instead: `cargo install --git https://github.com/Pixselve/teetsh-mcp` (the binary lands in `~/.cargo/bin/teetsh-mcp`), then continue with step 2.
 
 2. **Log in**: open a terminal (PowerShell on Windows) in that folder and run
 
@@ -87,7 +87,7 @@ cargo clippy --all-targets -- -D warnings
 
 The end-to-end test drives the binary over MCP. It writes only to the class `TEST CLASSE` (`TEST_CLASSE=…` to change) and checks that writes to the real class (`REAL_CLASSE`, default `CP`) are refused by the guard.
 
-Releases: push a tag `vX.Y.Z` and `.github/workflows/release.yml` builds binaries for macOS (arm64/x86_64), Linux (x86_64/arm64, static musl) and Windows, and attaches them to a GitHub release.
+Releases: push a tag `vX.Y.Z` and `.github/workflows/release.yml` builds binaries for Linux (x86_64/arm64, static musl) and Windows, and attaches them to a GitHub release.
 
 ## Caveats
 
