@@ -40,6 +40,23 @@ Claude Code:
 claude mcp add --scope user teetsh -- /path/to/teetsh-mcp
 ```
 
+Mistral Vibe (Vibe Desktop and the `vibe` CLI share `~/.vibe/config.toml`):
+
+```bash
+vibe mcp add teetsh --transport stdio --command /path/to/teetsh-mcp
+```
+
+Restart Vibe Desktop afterwards. The command is the safe route; editing `~/.vibe/config.toml` by hand works too (if the file already has an inline `mcp_servers = [ … ]` list, add `{ name = "teetsh", transport = "stdio", command = "/path/to/teetsh-mcp" }` to it instead):
+
+```toml
+[[mcp_servers]]
+name = "teetsh"
+transport = "stdio"
+command = "/path/to/teetsh-mcp"
+```
+
+Optional settings go in with `--env`, e.g. `--env TEETSH_DEFAULT_CLASS=CP`. Remove it with `vibe mcp remove teetsh`.
+
 Claude Desktop / other clients (`claude_desktop_config.json`):
 
 ```json
