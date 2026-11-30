@@ -1,6 +1,7 @@
 //! Unofficial MCP server for Teetsh (teetsh.com).
 
 mod client;
+mod setup;
 
 use std::sync::Arc;
 
@@ -1246,9 +1247,9 @@ impl ServerHandler for TeetshServer {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    if std::env::args().any(|a| a == "--version" || a == "-V") {
-        println!("teetsh-mcp {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = setup::run_cli(&args).await {
+        std::process::exit(code);
     }
     let service = TeetshServer::new(Teetsh::from_env()?)
         .serve(stdio())

@@ -4,35 +4,38 @@ Unofficial [MCP](https://modelcontextprotocol.io) server for [Teetsh](https://ap
 
 Teetsh's official MCP (`mcp.teetsh.com`) is beta-only for now, so this server talks to the same API the Teetsh web app uses (`https://api.teetsh.com/v0`) with your own session.
 
-## Install
+## Quick start (macOS, Windows, Linux)
 
-Download the binary for your platform from the Releases page (`teetsh-mcp-aarch64-apple-darwin` for Apple Silicon Macs, `…-x86_64-pc-windows-msvc.exe` for Windows, etc.), or build it:
+1. **Download** the binary for your computer from the [latest release](https://github.com/Pixselve/teetsh-mcp/releases/latest) and put it somewhere permanent (e.g. `~/bin/teetsh-mcp`, or `C:\Tools\teetsh-mcp.exe` on Windows; you can rename it):
 
-```bash
-cargo install --path .        # or: cargo build --release
-```
+   | Computer | File |
+   |---|---|
+   | Mac (Apple Silicon) | `teetsh-mcp-aarch64-apple-darwin` |
+   | Mac (Intel) | `teetsh-mcp-x86_64-apple-darwin` |
+   | Windows | `teetsh-mcp-x86_64-pc-windows-msvc.exe` |
+   | Linux | `teetsh-mcp-x86_64-unknown-linux-musl` (or `aarch64-…`) |
 
-On macOS, a downloaded binary may need `xattr -d com.apple.quarantine teetsh-mcp` before it can run.
+   On macOS, make it runnable first: `chmod +x teetsh-mcp && xattr -d com.apple.quarantine teetsh-mcp`.
 
-## Log in (once a month)
+2. **Log in**: open a terminal (PowerShell on Windows) in that folder and run
 
-On app.teetsh.com, open the browser DevTools console (`Cmd+Option+J` / `Ctrl+Shift+J`) and run:
+   ```bash
+   ./teetsh-mcp login
+   ```
 
-```js
-copy(localStorage.getItem('id_token'))
-```
+   It asks you to run `copy(localStorage.getItem('id_token'))` in the browser console on app.teetsh.com (F12, or `Cmd+Option+J` on Mac), then paste the result. The token lasts about 30 days, and the server keeps it fresh while you use it; if a tool says the session expired, run `login` again.
 
-Then save it (macOS):
+3. **Add it to Mistral Vibe** (Vibe Desktop and the `vibe` CLI; no `vibe` command needed):
 
-```bash
-mkdir -p ~/.config/teetsh-mcp && pbpaste > ~/.config/teetsh-mcp/token && chmod 600 ~/.config/teetsh-mcp/token
-```
+   ```bash
+   ./teetsh-mcp install vibe
+   ```
 
-On other systems, paste it into `~/.config/teetsh-mcp/token` (Windows: `%USERPROFILE%\.config\teetsh-mcp\token`). The token lasts ~30 days and the server saves the refreshed token Teetsh sends back. If a tool says the session expired, repeat this step.
+   Then restart Vibe Desktop. It writes the entry to `~/.vibe/config.toml` (Windows: `%USERPROFILE%\.vibe\config.toml`, or `$VIBE_HOME`), keeps a `config.toml.bak` backup, and points Vibe at the binary's current location, so run it again if you move the file. `./teetsh-mcp uninstall vibe` removes it.
 
-Alternative for email/password accounts: set `TEETSH_EMAIL` and `TEETSH_PASSWORD` and the server logs in by itself.
+Build from source instead: `cargo install --git https://github.com/Pixselve/teetsh-mcp`.
 
-## Add to your MCP client
+## Other MCP clients
 
 Claude Code:
 
@@ -40,22 +43,7 @@ Claude Code:
 claude mcp add --scope user teetsh -- /path/to/teetsh-mcp
 ```
 
-Mistral Vibe (Vibe Desktop and the `vibe` CLI share `~/.vibe/config.toml`):
-
-```bash
-vibe mcp add teetsh --transport stdio --command /path/to/teetsh-mcp
-```
-
-Restart Vibe Desktop afterwards. The command is the safe route; editing `~/.vibe/config.toml` by hand works too (if the file already has an inline `mcp_servers = [ … ]` list, add `{ name = "teetsh", transport = "stdio", command = "/path/to/teetsh-mcp" }` to it instead):
-
-```toml
-[[mcp_servers]]
-name = "teetsh"
-transport = "stdio"
-command = "/path/to/teetsh-mcp"
-```
-
-Optional settings go in with `--env`, e.g. `--env TEETSH_DEFAULT_CLASS=CP`. Remove it with `vibe mcp remove teetsh`.
+Mistral Vibe by hand, if you prefer the `vibe` CLI (when installed): `vibe mcp add teetsh --transport stdio --command /path/to/teetsh-mcp`.
 
 Claude Desktop / other clients (`claude_desktop_config.json`):
 
@@ -71,7 +59,8 @@ Claude Desktop / other clients (`claude_desktop_config.json`):
 | `TEETSH_READ_ONLY=1` | Refuses every write. |
 | `TEETSH_DEFAULT_CLASS="CP"` | Class used when a tool call doesn't name one. |
 | `TEETSH_TIMEZONE` | Default `Europe/Paris`. |
-| `TEETSH_TOKEN` / `TEETSH_TOKEN_FILE` | Token value, or alternative token file path. |
+| `TEETSH_TOKEN` / `TEETSH_TOKEN_FILE` | Token value, or alternative token file path (default `~/.config/teetsh-mcp/token`). |
+| `TEETSH_EMAIL` / `TEETSH_PASSWORD` | Email/password accounts only: log in automatically instead of using a token. |
 
 Séquences / fiches de prep belong to the account, not to a class, so `TEETSH_WRITE_SCHOOLS` doesn't restrict them (only `TEETSH_READ_ONLY` does). Deletions go to the Teetsh trash.
 

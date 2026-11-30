@@ -1,6 +1,6 @@
 [package]
 name = "teetsh-mcp"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.100"
 description = "Unofficial MCP server for Teetsh (teetsh.com)"
@@ -18,10 +18,12 @@ rmcp-macros = "3.12.0"
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+toml_edit = "0.25.21"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "io-std", "sync"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]
+toml = "1.2.3"
 rmcp = { version = "3.12.0", default-features = false, features = ["client", "transport-child-process"] }
 
 [profile.release]
