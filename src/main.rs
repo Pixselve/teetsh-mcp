@@ -23,7 +23,18 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-const INSTRUCTIONS: &str = "Unofficial Teetsh (teetsh.com) MCP. In Teetsh a class is called a 'school' internally; tools take a `classe` argument (class name like \"CP\" or its id). Call teetsh_list_classes first if unsure. Times are local (Europe/Paris by default) as YYYY-MM-DDTHH:MM. Content fields accept plain text (blank line = paragraph, '- ' = bullet, **gras**, *italique*, __souligné__, ~~barré~~) or HTML for colors and fonts (see the contenu field). Séances and fiches de prep can be linked to the official programme (discipline, domaine, sous_domaine, objectifs; find names with teetsh_search_programme) and carry a matériel list.";
+const INSTRUCTIONS: &str = "Unofficial Teetsh (teetsh.com) MCP for a primary-school teacher.
+
+Vocabulary:
+- Classe: tools take `classe` (name like \"CP\" or id); call teetsh_list_classes if unsure.
+- Séance (cahier journal): one slot of a day's plan. When the teacher opens a séance in the cahier journal she sees its déroulé (contenu) and the fields Discipline, Domaine, Sous-domaine, Objectif d'apprentissage and Matériel. Teachers sometimes call this a \"fiche\" too: if she talks about the séance/fiche of a given day or time slot, it is a séance of the cahier journal.
+- Fiche de prep: a separate lesson-plan document, usually inside a séquence (teetsh_list_sequences), with phases. A séance can link to one (`fiches_de_prep` in its readout).
+- Matière (`matiere`) = the coloured label/étiquette of a séance (teetsh_list_matieres). It is NOT the programme Discipline.
+- Programme fields `discipline`, `domaine`, `sous_domaine`, `objectifs` = Teetsh's Discipline > Domaine > Sous-domaine > Objectif d'apprentissage, from the official programme (teetsh_search_programme gives exact names; free-text objectives are allowed).
+
+Editing a séance: 1) teetsh_get_cahier_journal for that date to find the séance and its `id`; 2) if needed, teetsh_search_programme for exact names; 3) teetsh_update_seance with seance_id, date and only the fields to change. Readouts always show `programme` and `materiel`, empty when unset.
+
+Times are local (Europe/Paris by default) as YYYY-MM-DDTHH:MM. Content fields accept plain text (blank line = paragraph, '- ' = bullet, **gras**, *italique*, __souligné__, ~~barré~~), mixed with inline HTML for colors and fonts (<span style=\"color: #e03e2d\">), or full HTML.";
 
 fn reply(r: Result<Value>) -> Result<CallToolResult, McpError> {
     Ok(match r {
@@ -113,13 +124,13 @@ impl Statut {
 /// accents (see teetsh_search_programme); ids work too.
 #[derive(Deserialize, JsonSchema, Default)]
 struct ProgrammeArgs {
-    /// Discipline(s), e.g. ["Français"]
+    /// Teetsh field "Discipline" (programme), e.g. ["Français"]
     discipline: Option<Vec<String>>,
-    /// Domaine(s), e.g. ["Lecture et compréhension de l'écrit"]
+    /// Teetsh field "Domaine", e.g. ["Lecture et compréhension de l'écrit"]
     domaine: Option<Vec<String>>,
-    /// Sous-domaine(s)
+    /// Teetsh field "Sous-domaine", e.g. ["Apprendre à écrire en écriture cursive"]
     sous_domaine: Option<Vec<String>>,
-    /// Objectif(s) d'apprentissage: an objective of the programme (name or id), or free text
+    /// Teetsh field "Objectif d'apprentissage" (several allowed): an objective of the programme (name or id), or free text
     /// that is saved as a personal objective. Choosing an objective also fills its discipline,
     /// domaine and sous-domaine when those are not given.
     objectifs: Option<Vec<String>>,
@@ -147,7 +158,7 @@ struct CreateSeanceArgs {
     titre: String,
     /// Déroulé. Plain text (blank line = paragraph, '- ' = bullet, **gras**, *italique*, __souligné__, ~~barré~~) or HTML for colors/fonts: <span style="color: #e03e2d">, <span style="background-color: #fbeeb8">, <span style="font-size: 1.5rem">, <span style="font-family: Arial">, <p style="text-align: center">, <h2>-<h4>, lists, tables.
     contenu: Option<String>,
-    /// Matière/tag title or id (see teetsh_list_matieres)
+    /// Matière = the coloured label (étiquette) of the séance, title or id from teetsh_list_matieres; not the programme Discipline (see teetsh_list_matieres)
     matiere: Option<String>,
     /// Default classic
     r#type: Option<SeanceType>,
@@ -156,7 +167,7 @@ struct CreateSeanceArgs {
     pour_le: Option<String>,
     /// Classroom names/ids (default: all classrooms of the class)
     classrooms: Option<Vec<String>>,
-    /// Matériel, one entry per item, e.g. ["Fichier élève p.70", "Ardoises"]. Replaces the list; [] clears it.
+    /// Teetsh field "Matériel", one entry per item, e.g. ["Fichier élève p.70", "Ardoises"]. Replaces the list; [] clears it.
     materiel: Option<Vec<String>>,
     #[serde(flatten)]
     programme: ProgrammeArgs,
@@ -167,7 +178,7 @@ struct UpdateSeanceArgs {
     /// Class name (e.g. "CP") or class id
     classe: Option<String>,
     seance_id: String,
-    /// Current date of the séance (YYYY-MM-DD), used to load it
+    /// Date of the séance as shown by teetsh_get_cahier_journal (YYYY-MM-DD), used to find it
     date: String,
     /// New local start date-time (moves the séance), e.g. 2026-12-01T10:15
     start: Option<String>,
@@ -175,13 +186,13 @@ struct UpdateSeanceArgs {
     titre: Option<String>,
     /// Replaces the whole déroulé; same format as in teetsh_create_seance. Plain-text readback drops colors/fonts, so to keep them read with format=html and send HTML back.
     contenu: Option<String>,
-    /// Matière/tag title or id; empty string removes it
+    /// Matière = the coloured label (étiquette) of the séance, title or id from teetsh_list_matieres; not the programme Discipline; empty string removes it
     matiere: Option<String>,
     r#type: Option<SeanceType>,
     statut: Option<Statut>,
     /// Due date YYYY-MM-DD; empty string removes it
     pour_le: Option<String>,
-    /// Matériel, one entry per item, e.g. ["Fichier élève p.70", "Ardoises"]. Replaces the list; [] clears it.
+    /// Teetsh field "Matériel", one entry per item, e.g. ["Fichier élève p.70", "Ardoises"]. Replaces the list; [] clears it.
     materiel: Option<Vec<String>>,
     #[serde(flatten)]
     programme: ProgrammeArgs,
@@ -336,7 +347,7 @@ struct CreateFicheArgs {
     titre: String,
     phases: Option<Vec<Phase>>,
     niveaux: Option<Vec<String>>,
-    /// Matériel, one entry per item, e.g. ["Fichier élève p.70", "Ardoises"]. Replaces the list; [] clears it.
+    /// Teetsh field "Matériel", one entry per item, e.g. ["Fichier élève p.70", "Ardoises"]. Replaces the list; [] clears it.
     materiel: Option<Vec<String>>,
     #[serde(flatten)]
     programme: ProgrammeArgs,
@@ -351,7 +362,7 @@ struct UpdateFicheArgs {
     /// Replaces all phases
     phases: Option<Vec<Phase>>,
     niveaux: Option<Vec<String>>,
-    /// Matériel, one entry per item, e.g. ["Fichier élève p.70", "Ardoises"]. Replaces the list; [] clears it.
+    /// Teetsh field "Matériel", one entry per item, e.g. ["Fichier élève p.70", "Ardoises"]. Replaces the list; [] clears it.
     materiel: Option<Vec<String>>,
     #[serde(flatten)]
     programme: ProgrammeArgs,
@@ -590,9 +601,19 @@ impl TeetshServer {
                 out["programme"] = Value::Object(legacy);
             }
         }
-        if src["materials"].as_array().is_some_and(|a| !a.is_empty()) {
-            out["materiel"] = src["materials"].clone();
-        }
+        // Always show the four fields so callers know they exist.
+        let prog = out["programme"].as_object().cloned().unwrap_or_default();
+        out["programme"] = Value::Object(
+            programme::LEVELS
+                .iter()
+                .map(|k| (k.to_string(), prog.get(*k).cloned().unwrap_or(json!([]))))
+                .collect(),
+        );
+        out["materiel"] = if src["materials"].is_array() {
+            src["materials"].clone()
+        } else {
+            json!([])
+        };
     }
 
     fn class_grades(c: &ClassInfo) -> Vec<String> {
@@ -825,7 +846,7 @@ impl TeetshServer {
     // ------------------------------------------------------- cahier journal
 
     #[tool(
-        description = "Read the cahier journal (planned séances) of a class for a day or a date range.",
+        description = "Read the cahier journal of a class for a day or a date range: every séance with its id, time, titre, matière (coloured label), déroulé (contenu), programme fields (discipline, domaine, sous_domaine, objectifs), matériel and linked fiches de prep. Use it to find the séance id before teetsh_update_seance.",
         annotations(read_only_hint = true)
     )]
     async fn teetsh_get_cahier_journal(
@@ -849,7 +870,9 @@ impl TeetshServer {
         )
     }
 
-    #[tool(description = "Add a séance to the cahier journal of a class.")]
+    #[tool(
+        description = "Add a séance to the cahier journal of a class, optionally with its déroulé, matière (coloured label), programme fields (Discipline, Domaine, Sous-domaine, Objectif d'apprentissage) and matériel."
+    )]
     async fn teetsh_create_seance(
         &self,
         Parameters(a): Parameters<CreateSeanceArgs>,
@@ -906,7 +929,7 @@ impl TeetshServer {
     }
 
     #[tool(
-        description = "Modify a séance of the cahier journal. Only the given fields change. Needs the séance id and its current date (from teetsh_get_cahier_journal)."
+        description = "Modify a séance of the cahier journal (what the teacher sees when she opens a séance, sometimes called its fiche): titre, horaire, durée, déroulé (contenu, with formatting), matière (coloured label), Discipline, Domaine, Sous-domaine, Objectif d'apprentissage, Matériel, statut. Only the fields you pass change. Needs the séance id and its date, both from teetsh_get_cahier_journal."
     )]
     async fn teetsh_update_seance(
         &self,

@@ -239,7 +239,9 @@ async fn smoke() -> anyhow::Result<()> {
         )
         .await;
     t.check(
-        cleared["updated"]["programme"].is_null() && cleared["updated"]["materiel"].is_null(),
+        cleared["updated"]["programme"]["discipline"] == json!([])
+            && cleared["updated"]["programme"]["objectifs"] == json!([])
+            && cleared["updated"]["materiel"] == json!([]),
         "programme/matériel not cleared",
     );
 
@@ -381,7 +383,7 @@ async fn smoke() -> anyhow::Result<()> {
         )
         .await;
     t.check(
-        cleared["updated"]["programme"].is_null(),
+        cleared["updated"]["programme"]["discipline"] == json!([]),
         "fiche programme not cleared",
     );
     t.call(
