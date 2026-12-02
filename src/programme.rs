@@ -346,10 +346,8 @@ pub fn apply(p: &Programme, cur: &Value, ch: &Changes, default_grades: &[String]
             out_nodes.push(json!({ "nodeId": id, "curriculumId": p.id, "typeId": p.type_ids[l] }));
         }
     }
+    // An empty selection (not null): fiches de prep ignore `curriculum: null`.
     let custom: Vec<Value> = customs.into_iter().flatten().collect();
-    if out_nodes.is_empty() && custom.is_empty() {
-        return Ok(Value::Null);
-    }
     Ok(json!({
         "curriculumId": p.id,
         "gradeFilters": grades,
@@ -424,6 +422,7 @@ mod tests {
         let sel = apply(&p, &Value::Null, &ch(Some(&["Math"]), None), &[]).unwrap();
         assert_eq!(p.describe(&sel)["discipline"], json!(["Mathématiques"]));
         let cleared = apply(&p, &sel, &ch(Some(&[]), None), &[]).unwrap();
-        assert!(cleared.is_null());
+        assert_eq!(cleared["nodes"], json!([]));
+        assert!(p.describe(&cleared).as_object().unwrap().is_empty());
     }
 }

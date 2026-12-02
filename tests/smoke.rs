@@ -356,6 +356,88 @@ async fn smoke() -> anyhow::Result<()> {
     )
     .await;
 
+    // standalone fiche, first with the programme picker, then with the older free-text fields
+    let solo = t
+        .call(
+            "teetsh_create_fiche_de_prep",
+            json!({ "titre": "MCP smoke fiche seule", "niveaux": ["CP"], "discipline": ["Français"], "objectifs": ["Objectif libre"] }),
+            false,
+        )
+        .await;
+    let solo_id = solo["created"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    t.check(
+        solo["created"]["programme"]["discipline"] == json!(["Français"])
+            && solo["created"]["programme"]["objectifs"] == json!(["Objectif libre"]),
+        "standalone fiche programme mismatch",
+    );
+    let cleared = t
+        .call(
+            "teetsh_update_fiche_de_prep",
+            json!({ "fiche_id": solo_id, "discipline": [], "domaine": [], "sous_domaine": [], "objectifs": [] }),
+            false,
+        )
+        .await;
+    t.check(
+        cleared["updated"]["programme"].is_null(),
+        "fiche programme not cleared",
+    );
+    t.call(
+        "teetsh_delete_fiche_de_prep",
+        json!({ "fiche_id": solo_id }),
+        false,
+    )
+    .await;
+
+    // Older fiches keep the four fields as free text (curriculum null): create one like that.
+    let old = t
+        .call(
+            "teetsh_api_request",
+            json!({ "method": "POST", "path": "/fiches-de-prep", "body": {
+                "title": "MCP smoke fiche ancienne", "niveaux": ["CP"], "attachments": [], "materials": [],
+                "matiere": ["Mathématiques"], "domaine": ["Nombres et calculs"], "competence": [], "goals": [],
+                "cycle": "Cycle 2", "phases": [], "curriculum": null, "folderId": null } }),
+            false,
+        )
+        .await;
+    let solo_id = old["id"].as_str().unwrap_or_default().to_string();
+    t.call(
+        "teetsh_update_fiche_de_prep",
+        json!({ "fiche_id": solo_id, "sous_domaine": ["Calculer avec des nombres entiers"], "objectifs": ["Ajouter 10"], "materiel": ["Cubes"] }),
+        false,
+    )
+    .await;
+    let got = t
+        .call(
+            "teetsh_get_fiche_de_prep",
+            json!({ "fiche_id": solo_id }),
+            false,
+        )
+        .await;
+    let raw = t
+        .call(
+            "teetsh_api_request",
+            json!({ "method": "GET", "path": format!("/fiches-de-prep/{solo_id}") }),
+            false,
+        )
+        .await;
+    t.check(
+        got["programme"]
+            == json!({ "discipline": ["Mathématiques"], "domaine": ["Nombres et calculs"],
+                "sous_domaine": ["Calculer avec des nombres entiers"], "objectifs": ["Ajouter 10"] })
+            && got["materiel"] == json!(["Cubes"])
+            && raw["curriculum"].is_null(),
+        "free-text programme fields not edited in place",
+    );
+    t.call(
+        "teetsh_delete_fiche_de_prep",
+        json!({ "fiche_id": solo_id }),
+        false,
+    )
+    .await;
+
     // raw API
     let p = t
         .call("teetsh_class_api_path", json!({ "classe": test }), false)

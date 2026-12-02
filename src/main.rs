@@ -329,7 +329,10 @@ struct Phase {
 
 #[derive(Deserialize, JsonSchema)]
 struct CreateFicheArgs {
-    sequence_id: String,
+    /// Séquence to add the fiche to; omit to create a standalone fiche
+    sequence_id: Option<String>,
+    /// Folder for a standalone fiche (see teetsh_list_sequences)
+    dossier_id: Option<String>,
     titre: String,
     phases: Option<Vec<Phase>>,
     niveaux: Option<Vec<String>>,
@@ -341,7 +344,8 @@ struct CreateFicheArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct UpdateFicheArgs {
-    sequence_id: String,
+    /// Séquence id if the fiche belongs to one; omit for a standalone fiche (type "fiche_seule" in teetsh_list_sequences)
+    sequence_id: Option<String>,
     fiche_id: String,
     titre: Option<String>,
     /// Replaces all phases
@@ -360,7 +364,8 @@ struct SequenceRefArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct FicheRefArgs {
-    sequence_id: String,
+    /// Séquence id if the fiche belongs to one; omit for a standalone fiche (type "fiche_seule" in teetsh_list_sequences)
+    sequence_id: Option<String>,
     fiche_id: String,
 }
 
@@ -384,6 +389,17 @@ struct ApiRequestArgs {
 }
 
 // ================================================================== helpers
+
+/// Free-text fields used by older séances/fiches for discipline, domaine,
+/// sous-domaine and objectifs (before the programme picker).
+const LEGACY: [&str; 4] = ["matiere", "domaine", "competence", "goals"];
+
+fn fiche_path(sequence_id: Option<&str>, fiche_id: &str) -> String {
+    match sequence_id.filter(|s| !s.is_empty()) {
+        Some(s) => format!("/sequences/{s}/fiches-de-prep/{fiche_id}"),
+        None => format!("/fiches-de-prep/{fiche_id}"),
+    }
+}
 
 fn arr(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
@@ -524,6 +540,26 @@ impl TeetshServer {
         let ch = prog.changes();
         if programme::has_changes(&ch) {
             let cur = obj["curriculum"].clone();
+            let has_sel = |k: &str| cur[k].as_array().is_some_and(|a| !a.is_empty());
+            // Older items keep these four fields as free text: edit them in place.
+            if !has_sel("nodes")
+                && !has_sel("customLabels")
+                && LEGACY
+                    .iter()
+                    .any(|k| obj[*k].as_array().is_some_and(|a| !a.is_empty()))
+            {
+                for (k, v) in LEGACY.iter().zip(ch.iter()) {
+                    if let Some(v) = v {
+                        obj[*k] = json!(
+                            v.iter()
+                                .map(|x| x.trim())
+                                .filter(|x| !x.is_empty())
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+                return Ok(());
+            }
             let p = match cur["curriculumId"].as_str() {
                 Some(id) => self.programme(Some(id)).await?,
                 None => self.user_programme().await?,
@@ -543,6 +579,16 @@ impl TeetshServer {
             && let Ok(p) = self.programme(cur["curriculumId"].as_str()).await
         {
             out["programme"] = p.describe(cur);
+        } else {
+            let mut legacy = serde_json::Map::new();
+            for (k, out_k) in LEGACY.iter().zip(programme::LEVELS) {
+                if src[*k].as_array().is_some_and(|a| !a.is_empty()) {
+                    legacy.insert(out_k.to_string(), src[*k].clone());
+                }
+            }
+            if !legacy.is_empty() {
+                out["programme"] = Value::Object(legacy);
+            }
         }
         if src["materials"].as_array().is_some_and(|a| !a.is_empty()) {
             out["materiel"] = src["materials"].clone();
@@ -1309,10 +1355,7 @@ impl TeetshServer {
     ) -> Result<CallToolResult, McpError> {
         reply(
             async {
-                let path = match &a.sequence_id {
-                    Some(s) => format!("/sequences/{s}/fiches-de-prep/{}", a.fiche_id),
-                    None => format!("/fiches-de-prep/{}", a.fiche_id),
-                };
+                let path = fiche_path(a.sequence_id.as_deref(), &a.fiche_id);
                 let f = self.api.request("GET", &path, None).await?;
                 let mut o = format_fiche(&f, a.format.unwrap_or_default());
                 self.add_programme_fields(&mut o, &f).await;
@@ -1415,7 +1458,9 @@ impl TeetshServer {
         )
     }
 
-    #[tool(description = "Add a fiche de prep (séance) to a séquence, with its phases.")]
+    #[tool(
+        description = "Create a fiche de prep (in a séquence, or standalone without sequence_id) with its phases, matériel and programme fields (Discipline / Domaine / Sous-domaine / Objectif d'apprentissage)."
+    )]
     async fn teetsh_create_fiche_de_prep(
         &self,
         Parameters(a): Parameters<CreateFicheArgs>,
@@ -1423,13 +1468,34 @@ impl TeetshServer {
         reply(
             async {
                 self.api.assert_can_write_user()?;
-                let base = format!("/sequences/{}/fiches-de-prep", a.sequence_id);
-                let created = self.api.request("POST", &base, Some(json!({}))).await?;
+                let seq = a.sequence_id.as_deref().filter(|s| !s.is_empty());
+                let created = match seq {
+                    Some(s) => {
+                        self.api
+                            .request(
+                                "POST",
+                                &format!("/sequences/{s}/fiches-de-prep"),
+                                Some(json!({})),
+                            )
+                            .await?
+                    }
+                    None => self
+                        .api
+                        .request(
+                            "POST",
+                            "/fiches-de-prep",
+                            Some(json!({
+                                "title": a.titre, "niveaux": a.niveaux.clone().unwrap_or_default(),
+                                "attachments": [], "materials": [], "matiere": [], "domaine": [],
+                                "competence": [], "goals": [], "cycle": "Cycle 2", "phases": [],
+                                "curriculum": null, "folderId": a.dossier_id,
+                            })),
+                        )
+                        .await?,
+                };
                 let id = str_of(&created["id"]);
-                let mut f = self
-                    .api
-                    .request("GET", &format!("{base}/{id}"), None)
-                    .await?;
+                let path = fiche_path(seq, &id);
+                let mut f = self.api.request("GET", &path, None).await?;
                 f["title"] = json!(a.titre);
                 if let Some(n) = &a.niveaux {
                     f["niveaux"] = json!(n);
@@ -1440,7 +1506,7 @@ impl TeetshServer {
                     .await?;
                 let res = self
                     .api
-                    .request("PATCH", &format!("{base}/{id}"), Some(fiche_body(f)))
+                    .request("PATCH", &path, Some(fiche_body(f)))
                     .await?;
                 let mut o = format_fiche(&res, Format::Text);
                 self.add_programme_fields(&mut o, &res).await;
@@ -1451,7 +1517,7 @@ impl TeetshServer {
     }
 
     #[tool(
-        description = "Edit a fiche de prep inside a séquence. Passing `phases` replaces all phases."
+        description = "Edit a fiche de prep (in a séquence, or standalone without sequence_id): title, niveaux, phases (replaces all), matériel, and the programme fields Discipline / Domaine / Sous-domaine / Objectif d'apprentissage."
     )]
     async fn teetsh_update_fiche_de_prep(
         &self,
@@ -1460,7 +1526,7 @@ impl TeetshServer {
         reply(
             async {
                 self.api.assert_can_write_user()?;
-                let path = format!("/sequences/{}/fiches-de-prep/{}", a.sequence_id, a.fiche_id);
+                let path = fiche_path(a.sequence_id.as_deref(), &a.fiche_id);
                 let mut f = self.api.request("GET", &path, None).await?;
                 if let Some(t) = &a.titre {
                     f["title"] = json!(t);
@@ -1507,7 +1573,7 @@ impl TeetshServer {
     }
 
     #[tool(
-        description = "Delete a fiche de prep from a séquence.",
+        description = "Delete a fiche de prep (in a séquence, or standalone without sequence_id). It goes to the Teetsh trash.",
         annotations(destructive_hint = true)
     )]
     async fn teetsh_delete_fiche_de_prep(
@@ -1520,7 +1586,7 @@ impl TeetshServer {
                 self.api
                     .request(
                         "DELETE",
-                        &format!("/sequences/{}/fiches-de-prep/{}", a.sequence_id, a.fiche_id),
+                        &fiche_path(a.sequence_id.as_deref(), &a.fiche_id),
                         None,
                     )
                     .await?;

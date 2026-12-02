@@ -76,7 +76,7 @@ Séquences / fiches de prep belong to the account, not to a class, so `TEETSH_WR
 
 Times are local (`YYYY-MM-DDTHH:MM`).
 
-Séances, fiches de prep and séquences take `discipline`, `domaine`, `sous_domaine` and `objectifs` (names matched ignoring case and accents, or ids; an objective that isn't in the programme is saved as a personal objective). Séances and fiches also take `materiel` (a list). Each field replaces its value; `[]` clears it.
+Séances, fiches de prep and séquences take `discipline`, `domaine`, `sous_domaine` and `objectifs` (names matched ignoring case and accents, or ids; an objective that isn't in the programme is saved as a personal objective). Older items that still store these four fields as free text are edited as free text. Fiche tools work on standalone fiches too: leave out `sequence_id`. Séances and fiches also take `materiel` (a list). Each field replaces its value; `[]` clears it.
 
 Content accepts plain text (blank line = paragraph, `- ` = bullet, `**gras**`, `*italique*`, `__souligné__`, `~~barré~~`), optionally mixed with inline HTML for colors and fonts (`<span style="color: #e03e2d">`, `background-color`, `font-size: 1.5rem`, `font-family`), or full HTML (headings, lists, tables, `text-align`).
 
