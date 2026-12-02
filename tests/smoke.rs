@@ -80,7 +80,24 @@ async fn smoke() -> anyhow::Result<()> {
     let client = ().serve(transport).await?;
     let tools = client.list_all_tools().await?;
     println!("{} tools", tools.len());
+    let create_schema = tools
+        .iter()
+        .find(|t| t.name == "teetsh_create_seance")
+        .map(|t| serde_json::to_value(&t.input_schema).unwrap())
+        .unwrap_or_default();
     let mut t = Ctx { client, fails: 0 };
+    t.check(
+        [
+            "discipline",
+            "domaine",
+            "sous_domaine",
+            "objectifs",
+            "materiel",
+        ]
+        .iter()
+        .all(|k| !create_schema["properties"][k].is_null()),
+        "programme/materiel fields missing from the create_seance schema",
+    );
 
     t.call("teetsh_list_classes", json!({}), false).await;
     let tags = t
@@ -142,6 +159,90 @@ async fn smoke() -> anyhow::Result<()> {
             && s["contenu"] == "Découverte\n\n- point 1\n- point 2",
         "cahier journal readback mismatch",
     );
+
+    // programme, matériel and formatting
+    let disc = t.call("teetsh_search_programme", json!({}), false).await;
+    t.check(
+        disc["resultats"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|r| r["nom"] == "Français")),
+        "programme disciplines not listed",
+    );
+    let found = t
+        .call(
+            "teetsh_search_programme",
+            json!({ "recherche": "syllabes", "type": "objectif", "niveaux": ["CP"], "limit": 3 }),
+            false,
+        )
+        .await;
+    let objectif = found["resultats"][0]["nom"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    t.check(!objectif.is_empty(), "no CP objective found for 'syllabes'");
+    t.call(
+        "teetsh_update_seance",
+        json!({ "classe": test, "seance_id": sid, "date": day,
+            "objectifs": [objectif, "Mon objectif perso"],
+            "materiel": ["Ardoises", "Fichier p.12"],
+            "contenu": "**Important** puis *calme*\n\n<span style=\"color: #e03e2d\">x</span>" }),
+        false,
+    )
+    .await;
+    let mixed = t
+        .call(
+            "teetsh_get_cahier_journal",
+            json!({ "classe": test, "from": day, "format": "html" }),
+            false,
+        )
+        .await;
+    t.check(
+        mixed["seances"][0]["contenu"]
+            == "<p><strong>Important</strong> puis <em>calme</em></p><p><span style=\"color: #e03e2d\">x</span></p>",
+        "markdown + inline HTML not combined",
+    );
+    t.call(
+        "teetsh_update_seance",
+        json!({ "classe": test, "seance_id": sid, "date": day,
+            "contenu": "<p><strong>Important</strong> <span style=\"color: #e03e2d\">rouge</span></p>" }),
+        false,
+    )
+    .await;
+    let read = t
+        .call(
+            "teetsh_get_cahier_journal",
+            json!({ "classe": test, "from": day, "format": "html" }),
+            false,
+        )
+        .await;
+    let s = &read["seances"][0];
+    t.check(
+        s["programme"]["discipline"] == json!(["Français"])
+            && s["programme"]["objectifs"] == json!([objectif, "Mon objectif perso"])
+            && s["materiel"] == json!(["Ardoises", "Fichier p.12"])
+            && s["contenu"]
+                .as_str()
+                .is_some_and(|c| c.contains("color: #e03e2d") && c.contains("<strong>")),
+        "programme/matériel/format readback mismatch",
+    );
+    t.call(
+        "teetsh_update_seance",
+        json!({ "classe": test, "seance_id": sid, "date": day, "discipline": ["Musique inexistante"] }),
+        true,
+    )
+    .await;
+    let cleared = t
+        .call(
+            "teetsh_update_seance",
+            json!({ "classe": test, "seance_id": sid, "date": day, "discipline": [], "domaine": [], "sous_domaine": [], "objectifs": [], "materiel": [] }),
+            false,
+        )
+        .await;
+    t.check(
+        cleared["updated"]["programme"].is_null() && cleared["updated"]["materiel"].is_null(),
+        "programme/matériel not cleared",
+    );
+
     t.call(
         "teetsh_delete_seance",
         json!({ "classe": test, "seance_id": sid }),
@@ -207,14 +308,16 @@ async fn smoke() -> anyhow::Result<()> {
     let fiche = t
         .call(
             "teetsh_create_fiche_de_prep",
-            json!({ "sequence_id": seq_id, "titre": "Séance 1", "phases": [
+            json!({ "sequence_id": seq_id, "titre": "Séance 1", "discipline": ["Mathématiques"], "materiel": ["Cubes"], "phases": [
                 { "titre": "Découverte", "duree_min": 15, "contenu": "Lecture de l'album" },
                 { "titre": "Trace écrite", "duree_min": 10 } ] }),
             false,
         )
         .await;
     t.check(
-        fiche["created"]["duree_totale_min"] == 25,
+        fiche["created"]["duree_totale_min"] == 25
+            && fiche["created"]["programme"]["discipline"] == json!(["Mathématiques"])
+            && fiche["created"]["materiel"] == json!(["Cubes"]),
         "fiche phases not saved",
     );
     let fid = fiche["created"]["id"]

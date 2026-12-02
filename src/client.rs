@@ -445,6 +445,10 @@ pub fn html_to_text(html: &str) -> String {
     let res = RES.get_or_init(|| {
         [
             (r"(?i)<br\s*/?>", "\n"),
+            (r"(?i)</?(strong|b)(\s[^>]*)?>", "**"),
+            (r"(?i)</?(em|i)(\s[^>]*)?>", "*"),
+            (r"(?i)</?u(\s[^>]*)?>", "__"),
+            (r"(?i)</?(s|strike|del)(\s[^>]*)?>", "~~"),
             (r"(?i)<li[^>]*>", "\n- "),
             (r"(?i)</li>", ""),
             (r"(?i)</(p|div|h[1-6]|ul|ol|tr)>", "\n"),
@@ -482,19 +486,49 @@ fn escape_html(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// HTML is kept as-is; plain text becomes paragraphs and "- " bullet lists.
+/// Escape a line of plain text (unless it may hold inline HTML tags) and turn
+/// **gras**, *italique*, __souligné__, ~~barré~~ into HTML.
+fn inline_html(s: &str, raw: bool) -> String {
+    static RES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    let res = RES.get_or_init(|| {
+        [
+            (r"\*\*([^*\n]+?)\*\*", "<strong>$1</strong>"),
+            (r"__([^_\n]+?)__", "<u>$1</u>"),
+            (r"~~([^~\n]+?)~~", "<s>$1</s>"),
+            (r"\*([^*\s][^*\n]*?)\*", "<em>$1</em>"),
+        ]
+        .into_iter()
+        .map(|(p, r)| (Regex::new(p).unwrap(), r))
+        .collect()
+    });
+    let mut out = if raw { s.to_string() } else { escape_html(s) };
+    for (re, rep) in res {
+        out = re.replace_all(&out, *rep).into_owned();
+    }
+    out
+}
+
+/// Block-level HTML is kept as-is; plain text (optionally with inline tags such as
+/// <span style>) becomes paragraphs and "- " bullet lists.
 pub fn text_to_html(input: &str) -> String {
     static IS_HTML: OnceLock<Regex> = OnceLock::new();
+    static HAS_TAG: OnceLock<Regex> = OnceLock::new();
     static BULLET: OnceLock<Regex> = OnceLock::new();
     if input.is_empty() {
         return String::new();
     }
     if IS_HTML
-        .get_or_init(|| Regex::new(r"(?is)</?[a-z][^>]*>").unwrap())
+        .get_or_init(|| {
+            Regex::new(r"(?i)</?(p|div|ul|ol|li|h[1-6]|table|tr|td|th|br|blockquote|hr)\b[^>]*>")
+                .unwrap()
+        })
         .is_match(input)
     {
         return input.to_string();
     }
+    let raw = HAS_TAG
+        .get_or_init(|| Regex::new(r"(?i)</?[a-z][^>]*>").unwrap())
+        .is_match(input);
     let bullet = BULLET.get_or_init(|| Regex::new(r"^\s*[-*•]\s+").unwrap());
     let normalized = input.replace('\r', "");
     let blocks = Regex::new(r"\n{2,}").unwrap();
@@ -505,7 +539,7 @@ pub fn text_to_html(input: &str) -> String {
             if lines.iter().all(|l| bullet.is_match(l)) {
                 let items: String = lines
                     .iter()
-                    .map(|l| format!("<li>{}</li>", escape_html(&bullet.replace(l, ""))))
+                    .map(|l| format!("<li>{}</li>", inline_html(&bullet.replace(l, ""), raw)))
                     .collect();
                 format!("<ul>{items}</ul>")
             } else {
@@ -513,7 +547,7 @@ pub fn text_to_html(input: &str) -> String {
                     "<p>{}</p>",
                     lines
                         .iter()
-                        .map(|l| escape_html(l))
+                        .map(|l| inline_html(l, raw))
                         .collect::<Vec<_>>()
                         .join("<br>")
                 )
@@ -537,6 +571,18 @@ mod tests {
             "a b\n\n- x"
         );
         assert_eq!(text_to_html("<p>keep</p>"), "<p>keep</p>");
+        assert_eq!(
+            text_to_html("**gras** et *ital* __sous__ ~~bar~~, 3 * 4"),
+            "<p><strong>gras</strong> et <em>ital</em> <u>sous</u> <s>bar</s>, 3 * 4</p>"
+        );
+        assert_eq!(
+            text_to_html("**A**\n\n<span style=\"color: red\">b</span>"),
+            "<p><strong>A</strong></p><p><span style=\"color: red\">b</span></p>"
+        );
+        assert_eq!(
+            html_to_text("<p><strong>A</strong> <span style=\"color: red\"><em>b</em></span></p>"),
+            "**A** *b*"
+        );
     }
 
     #[test]

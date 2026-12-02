@@ -1,13 +1,15 @@
 //! Unofficial MCP server for Teetsh (teetsh.com).
 
 mod client;
+mod programme;
 mod setup;
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Duration, Utc};
 use client::{ClassInfo, Teetsh, html_to_text, str_of, text_to_html};
+use programme::Programme;
 use rmcp::{
     ErrorData as McpError, ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -18,9 +20,10 @@ use rmcp_macros::{tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
-const INSTRUCTIONS: &str = "Unofficial Teetsh (teetsh.com) MCP. In Teetsh a class is called a 'school' internally; tools take a `classe` argument (class name like \"CP\" or its id). Call teetsh_list_classes first if unsure. Times are local (Europe/Paris by default) as YYYY-MM-DDTHH:MM. Content fields accept plain text (blank line = paragraph, '- ' = bullet) or HTML.";
+const INSTRUCTIONS: &str = "Unofficial Teetsh (teetsh.com) MCP. In Teetsh a class is called a 'school' internally; tools take a `classe` argument (class name like \"CP\" or its id). Call teetsh_list_classes first if unsure. Times are local (Europe/Paris by default) as YYYY-MM-DDTHH:MM. Content fields accept plain text (blank line = paragraph, '- ' = bullet, **gras**, *italique*, __souligné__, ~~barré~~) or HTML for colors and fonts (see the contenu field). Séances and fiches de prep can be linked to the official programme (discipline, domaine, sous_domaine, objectifs; find names with teetsh_search_programme) and carry a matériel list.";
 
 fn reply(r: Result<Value>) -> Result<CallToolResult, McpError> {
     Ok(match r {
@@ -105,6 +108,34 @@ impl Statut {
     }
 }
 
+/// Link to the official programme (Teetsh "Programmes"). Each field replaces that
+/// level; omit it to keep it, [] to clear it. Names are matched ignoring case and
+/// accents (see teetsh_search_programme); ids work too.
+#[derive(Deserialize, JsonSchema, Default)]
+struct ProgrammeArgs {
+    /// Discipline(s), e.g. ["Français"]
+    discipline: Option<Vec<String>>,
+    /// Domaine(s), e.g. ["Lecture et compréhension de l'écrit"]
+    domaine: Option<Vec<String>>,
+    /// Sous-domaine(s)
+    sous_domaine: Option<Vec<String>>,
+    /// Objectif(s) d'apprentissage: an objective of the programme (name or id), or free text
+    /// that is saved as a personal objective. Choosing an objective also fills its discipline,
+    /// domaine and sous-domaine when those are not given.
+    objectifs: Option<Vec<String>>,
+}
+
+impl ProgrammeArgs {
+    fn changes(&self) -> programme::Changes {
+        [
+            self.discipline.clone(),
+            self.domaine.clone(),
+            self.sous_domaine.clone(),
+            self.objectifs.clone(),
+        ]
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct CreateSeanceArgs {
     /// Class name (e.g. "CP") or class id
@@ -114,7 +145,7 @@ struct CreateSeanceArgs {
     /// Duration in minutes
     duree_min: u32,
     titre: String,
-    /// Déroulé: plain text or HTML
+    /// Déroulé. Plain text (blank line = paragraph, '- ' = bullet, **gras**, *italique*, __souligné__, ~~barré~~) or HTML for colors/fonts: <span style="color: #e03e2d">, <span style="background-color: #fbeeb8">, <span style="font-size: 1.5rem">, <span style="font-family: Arial">, <p style="text-align: center">, <h2>-<h4>, lists, tables.
     contenu: Option<String>,
     /// Matière/tag title or id (see teetsh_list_matieres)
     matiere: Option<String>,
@@ -125,6 +156,10 @@ struct CreateSeanceArgs {
     pour_le: Option<String>,
     /// Classroom names/ids (default: all classrooms of the class)
     classrooms: Option<Vec<String>>,
+    /// Matériel, one entry per item, e.g. ["Fichier élève p.70", "Ardoises"]. Replaces the list; [] clears it.
+    materiel: Option<Vec<String>>,
+    #[serde(flatten)]
+    programme: ProgrammeArgs,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -138,7 +173,7 @@ struct UpdateSeanceArgs {
     start: Option<String>,
     duree_min: Option<u32>,
     titre: Option<String>,
-    /// Replaces the whole déroulé (plain text or HTML)
+    /// Replaces the whole déroulé; same format as in teetsh_create_seance. Plain-text readback drops colors/fonts, so to keep them read with format=html and send HTML back.
     contenu: Option<String>,
     /// Matière/tag title or id; empty string removes it
     matiere: Option<String>,
@@ -146,6 +181,10 @@ struct UpdateSeanceArgs {
     statut: Option<Statut>,
     /// Due date YYYY-MM-DD; empty string removes it
     pour_le: Option<String>,
+    /// Matériel, one entry per item, e.g. ["Fichier élève p.70", "Ardoises"]. Replaces the list; [] clears it.
+    materiel: Option<Vec<String>>,
+    #[serde(flatten)]
+    programme: ProgrammeArgs,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -243,6 +282,8 @@ struct CreateSequenceArgs {
     niveaux: Option<Vec<String>>,
     /// e.g. "Cycle 2"
     cycle: Option<String>,
+    #[serde(flatten)]
+    programme: ProgrammeArgs,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -251,13 +292,38 @@ struct UpdateSequenceArgs {
     titre: Option<String>,
     niveaux: Option<Vec<String>>,
     cycle: Option<String>,
+    #[serde(flatten)]
+    programme: ProgrammeArgs,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum ProgrammeLevel {
+    Discipline,
+    Domaine,
+    SousDomaine,
+    Objectif,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SearchProgrammeArgs {
+    /// Words to look for in names (case and accents ignored), e.g. "syllabes"
+    recherche: Option<String>,
+    /// Only this level
+    r#type: Option<ProgrammeLevel>,
+    /// Only items under this discipline/domaine/sous-domaine (name or id)
+    parent: Option<String>,
+    /// Only items for these grades, e.g. ["CP"]
+    niveaux: Option<Vec<String>>,
+    /// Max results (default 40)
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct Phase {
     titre: String,
     duree_min: u32,
-    /// Plain text or HTML
+    /// Plain text (blank line = paragraph, '- ' = bullet, **gras**, *italique*, __souligné__, ~~barré~~) or HTML for colors/fonts (<span style="color: ...">, <span style="background-color: ...">, <span style="font-size: 1.5rem">, headings, lists, tables).
     contenu: Option<String>,
 }
 
@@ -267,6 +333,10 @@ struct CreateFicheArgs {
     titre: String,
     phases: Option<Vec<Phase>>,
     niveaux: Option<Vec<String>>,
+    /// Matériel, one entry per item, e.g. ["Fichier élève p.70", "Ardoises"]. Replaces the list; [] clears it.
+    materiel: Option<Vec<String>>,
+    #[serde(flatten)]
+    programme: ProgrammeArgs,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -277,6 +347,10 @@ struct UpdateFicheArgs {
     /// Replaces all phases
     phases: Option<Vec<Phase>>,
     niveaux: Option<Vec<String>>,
+    /// Matériel, one entry per item, e.g. ["Fichier élève p.70", "Ardoises"]. Replaces the list; [] clears it.
+    materiel: Option<Vec<String>>,
+    #[serde(flatten)]
+    programme: ProgrammeArgs,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -379,6 +453,8 @@ fn fiche_body(mut f: Value) -> Value {
 #[derive(Clone)]
 struct TeetshServer {
     api: Arc<Teetsh>,
+    /// Programmes loaded so far, by curriculum id (they are ~2 MB each).
+    programmes: Arc<Mutex<HashMap<String, Arc<Programme>>>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -386,8 +462,97 @@ impl TeetshServer {
     fn new(api: Teetsh) -> Self {
         Self {
             api: Arc::new(api),
+            programmes: Arc::default(),
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// A programme by id, or the one chosen in the user's Teetsh settings.
+    async fn programme(&self, id: Option<&str>) -> Result<Arc<Programme>> {
+        let id = match id.filter(|s| !s.is_empty()) {
+            Some(id) => id.to_string(),
+            None => {
+                if let Some(id) = self.programmes.lock().await.get("").map(|p| p.id.clone()) {
+                    id
+                } else {
+                    let user = self.api.request("GET", "/user", None).await?;
+                    str_of(&user["curriculumId"])
+                }
+            }
+        };
+        if id.is_empty() {
+            bail!("No programme selected in your Teetsh settings");
+        }
+        if let Some(p) = self.programmes.lock().await.get(&id) {
+            return Ok(p.clone());
+        }
+        let v = self
+            .api
+            .request("GET", &format!("/curriculums/{id}/nodes"), None)
+            .await?;
+        let p = Arc::new(Programme::from_api(&v)?);
+        let mut cache = self.programmes.lock().await;
+        cache.insert(id, p.clone());
+        Ok(p)
+    }
+
+    async fn user_programme(&self) -> Result<Arc<Programme>> {
+        let p = self.programme(None).await?;
+        self.programmes
+            .lock()
+            .await
+            .insert(String::new(), p.clone());
+        Ok(p)
+    }
+
+    /// Apply programme changes and the matériel list to a séance/fiche/séquence object.
+    async fn apply_programme(
+        &self,
+        obj: &mut Value,
+        prog: &ProgrammeArgs,
+        materiel: Option<&Vec<String>>,
+        default_grades: &[String],
+    ) -> Result<()> {
+        if let Some(m) = materiel {
+            obj["materials"] = json!(
+                m.iter()
+                    .map(|x| x.trim())
+                    .filter(|x| !x.is_empty())
+                    .collect::<Vec<_>>()
+            );
+        }
+        let ch = prog.changes();
+        if programme::has_changes(&ch) {
+            let cur = obj["curriculum"].clone();
+            let p = match cur["curriculumId"].as_str() {
+                Some(id) => self.programme(Some(id)).await?,
+                None => self.user_programme().await?,
+            };
+            obj["curriculum"] = programme::apply(&p, &cur, &ch, default_grades)?;
+        }
+        Ok(())
+    }
+
+    /// Add readable `programme` and `materiel` fields to a formatted object.
+    async fn add_programme_fields(&self, out: &mut Value, src: &Value) {
+        let cur = &src["curriculum"];
+        if (cur["nodes"].as_array().is_some_and(|a| !a.is_empty())
+            || cur["customLabels"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()))
+            && let Ok(p) = self.programme(cur["curriculumId"].as_str()).await
+        {
+            out["programme"] = p.describe(cur);
+        }
+        if src["materials"].as_array().is_some_and(|a| !a.is_empty()) {
+            out["materiel"] = src["materials"].clone();
+        }
+    }
+
+    fn class_grades(c: &ClassInfo) -> Vec<String> {
+        let mut g = vec![c.name.clone()];
+        g.extend(c.classrooms.iter().filter_map(|r| r.degree.clone()));
+        g
     }
 
     async fn class(&self, r: &Option<String>) -> Result<ClassInfo> {
@@ -626,12 +791,12 @@ impl TeetshServer {
                 let c = self.class(&a.classe).await?;
                 let to = a.to.clone().unwrap_or_else(|| a.from.clone());
                 let fmt = a.format.unwrap_or_default();
-                let seances: Vec<Value> = self
-                    .read_days(&c, &a.from, &to)
-                    .await?
-                    .iter()
-                    .map(|s| self.format_seance(s, fmt))
-                    .collect();
+                let mut seances = Vec::new();
+                for s in self.read_days(&c, &a.from, &to).await? {
+                    let mut o = self.format_seance(&s, fmt);
+                    self.add_programme_fields(&mut o, &s).await;
+                    seances.push(o);
+                }
                 Ok(json!({ "classe": c.name, "from": a.from, "to": to, "seances": seances }))
             }
             .await,
@@ -643,28 +808,55 @@ impl TeetshServer {
         &self,
         Parameters(a): Parameters<CreateSeanceArgs>,
     ) -> Result<CallToolResult, McpError> {
-        reply(async {
-            let c = self.class(&a.classe).await?;
-            self.api.assert_can_write_class(&c)?;
-            let classroom_ids: Vec<String> = match &a.classrooms {
-                Some(list) if !list.is_empty() => list.iter().map(|r| Self::classroom(&c, r).map(|x| x.id.clone())).collect::<Result<_>>()?,
-                _ => c.classrooms.iter().map(|x| x.id.clone()).collect(),
-            };
-            let (start, _) = self.api.local_to_utc(&a.start)?;
-            let tag = self.resolve_tag(&c, a.matiere.as_deref()).await?.unwrap_or(Value::Null);
-            let s = json!({
-                "id": Uuid::new_v4().to_string(), "classroomIds": classroom_ids,
-                "flow": text_to_html(a.contenu.as_deref().unwrap_or("")),
-                "status": a.statut.map_or("open", Statut::as_str), "lasting": a.duree_min,
-                "start": start.to_rfc3339(), "title": a.titre,
-                "type": a.r#type.map_or("classic", SeanceType::as_str),
-                "dueDate": a.pour_le, "tagId": tag,
-            });
-            let res = self.api
-                .request("POST", &format!("{}/cahier-journal/seances", c.path()), Some(json!({ "seances": [self.seance_body(&s)?] })))
+        reply(
+            async {
+                let c = self.class(&a.classe).await?;
+                self.api.assert_can_write_class(&c)?;
+                let classroom_ids: Vec<String> = match &a.classrooms {
+                    Some(list) if !list.is_empty() => list
+                        .iter()
+                        .map(|r| Self::classroom(&c, r).map(|x| x.id.clone()))
+                        .collect::<Result<_>>()?,
+                    _ => c.classrooms.iter().map(|x| x.id.clone()).collect(),
+                };
+                let (start, _) = self.api.local_to_utc(&a.start)?;
+                let tag = self
+                    .resolve_tag(&c, a.matiere.as_deref())
+                    .await?
+                    .unwrap_or(Value::Null);
+                let mut s = json!({
+                    "id": Uuid::new_v4().to_string(), "classroomIds": classroom_ids,
+                    "flow": text_to_html(a.contenu.as_deref().unwrap_or("")),
+                    "status": a.statut.map_or("open", Statut::as_str), "lasting": a.duree_min,
+                    "start": start.to_rfc3339(), "title": a.titre,
+                    "type": a.r#type.map_or("classic", SeanceType::as_str),
+                    "dueDate": a.pour_le, "tagId": tag,
+                });
+                self.apply_programme(
+                    &mut s,
+                    &a.programme,
+                    a.materiel.as_ref(),
+                    &Self::class_grades(&c),
+                )
                 .await?;
-            Ok(json!({ "created": arr(&res["data"]).map(|s| self.format_seance(s, Format::Text)).collect::<Vec<_>>() }))
-        }.await)
+                let res = self
+                    .api
+                    .request(
+                        "POST",
+                        &format!("{}/cahier-journal/seances", c.path()),
+                        Some(json!({ "seances": [self.seance_body(&s)?] })),
+                    )
+                    .await?;
+                let mut created = Vec::new();
+                for r in arr(&res["data"]) {
+                    let mut o = self.format_seance(r, Format::Text);
+                    self.add_programme_fields(&mut o, r).await;
+                    created.push(o);
+                }
+                Ok(json!({ "created": created }))
+            }
+            .await,
+        )
     }
 
     #[tool(
@@ -716,6 +908,13 @@ impl TeetshServer {
                 if let Some(tag) = self.resolve_tag(&c, a.matiere.as_deref()).await? {
                     next["tagId"] = tag;
                 }
+                self.apply_programme(
+                    &mut next,
+                    &a.programme,
+                    a.materiel.as_ref(),
+                    &Self::class_grades(&c),
+                )
+                .await?;
                 let mut res = self
                     .api
                     .request(
@@ -727,7 +926,14 @@ impl TeetshServer {
                 if res["tag"].is_null() && next.get("tagId").is_none() {
                     res["tag"] = cur["tag"].clone();
                 }
-                Ok(json!({ "updated": self.format_seance(&res, Format::Text) }))
+                let mut o = self.format_seance(&res, Format::Text);
+                let src = if res.get("curriculum").is_some() {
+                    &res
+                } else {
+                    &next
+                };
+                self.add_programme_fields(&mut o, src).await;
+                Ok(json!({ "updated": o }))
             }
             .await,
         )
@@ -923,6 +1129,105 @@ impl TeetshServer {
         )
     }
 
+    // ------------------------------------------------------------ programme
+
+    #[tool(
+        description = "Search the official programme set in your Teetsh settings (Discipline > Domaine > Sous-domaine > Objectif d'apprentissage) to find the exact names/ids to put in the discipline/domaine/sous_domaine/objectifs fields of séances, fiches de prep and séquences. With no argument, lists the disciplines.",
+        annotations(read_only_hint = true)
+    )]
+    async fn teetsh_search_programme(
+        &self,
+        Parameters(a): Parameters<SearchProgrammeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        reply(
+            async {
+                let p = self.user_programme().await?;
+                let level = a.r#type.map(|t| t as usize);
+                let parent = match a.parent.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+                    None => None,
+                    Some(r) => {
+                        let w = programme::norm(r);
+                        let found = p
+                            .node(r)
+                            .or_else(|| {
+                                p.nodes
+                                    .iter()
+                                    .find(|n| n.level < 3 && programme::norm(&n.name) == w)
+                            })
+                            .or_else(|| {
+                                p.nodes
+                                    .iter()
+                                    .find(|n| n.level < 3 && programme::norm(&n.name).contains(&w))
+                            });
+                        Some(found.ok_or_else(|| {
+                            anyhow!(
+                                "No discipline/domaine/sous-domaine named \"{r}\" in {}",
+                                p.name
+                            )
+                        })?)
+                    }
+                };
+                let grades = p.grade_ids(a.niveaux.as_deref().unwrap_or(&[]));
+                let words: Vec<String> = a
+                    .recherche
+                    .as_deref()
+                    .map(programme::norm)
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect();
+                let level = level.or(if words.is_empty() {
+                    Some(parent.map_or(0, |x| x.level + 1))
+                } else {
+                    None
+                });
+                let limit = a.limit.unwrap_or(40).max(1);
+                let mut total = 0;
+                let mut results = Vec::new();
+                for n in &p.nodes {
+                    if level.is_some_and(|l| n.level != l) {
+                        continue;
+                    }
+                    if let Some(par) = parent
+                        && !p.ancestors(n).iter().any(|x| x.id == par.id)
+                    {
+                        continue;
+                    }
+                    if !grades.is_empty()
+                        && !n.grades.is_empty()
+                        && !n.grades.iter().any(|g| grades.contains(g))
+                    {
+                        continue;
+                    }
+                    let name = programme::norm(&n.name);
+                    if !words.iter().all(|w| name.contains(w.as_str())) {
+                        continue;
+                    }
+                    total += 1;
+                    if results.len() < limit {
+                        let mut o = json!({
+                            "id": n.id,
+                            "type": programme::LEVELS[n.level.min(3)],
+                            "nom": n.name,
+                        });
+                        if n.level > 0 {
+                            let mut up: Vec<&str> =
+                                p.ancestors(n).iter().map(|x| x.name.as_str()).collect();
+                            up.reverse();
+                            o["chemin"] = json!(up.join(" > "));
+                        }
+                        if !n.grades.is_empty() {
+                            o["niveaux"] = json!(p.grade_names(&n.grades));
+                        }
+                        results.push(o);
+                    }
+                }
+                Ok(json!({ "programme": p.name, "total": total, "resultats": results }))
+            }
+            .await,
+        )
+    }
+
     // ------------------------------------------- séquences & fiches de prep
 
     #[tool(
@@ -981,12 +1286,16 @@ impl TeetshServer {
                     .api
                     .request("GET", &format!("/sequences/{}/fiches-de-prep/{}", a.sequence_id, str_of(&f["id"])), None)
                     .await?;
-                fiches.push(format_fiche(&full, fmt));
+                let mut o = format_fiche(&full, fmt);
+                self.add_programme_fields(&mut o, &full).await;
+                fiches.push(o);
             }
-            Ok(json!({
+            let mut out = json!({
                 "id": s["id"], "titre": s["title"], "niveaux": s["niveaux"], "cycle": s["cycle"], "dossier_id": s["folderId"],
-                "fiches_de_prep": fiches,
-            }))
+            });
+            self.add_programme_fields(&mut out, &s).await;
+            out["fiches_de_prep"] = json!(fiches);
+            Ok(out)
         }.await)
     }
 
@@ -1004,10 +1313,10 @@ impl TeetshServer {
                     Some(s) => format!("/sequences/{s}/fiches-de-prep/{}", a.fiche_id),
                     None => format!("/fiches-de-prep/{}", a.fiche_id),
                 };
-                Ok(format_fiche(
-                    &self.api.request("GET", &path, None).await?,
-                    a.format.unwrap_or_default(),
-                ))
+                let f = self.api.request("GET", &path, None).await?;
+                let mut o = format_fiche(&f, a.format.unwrap_or_default());
+                self.add_programme_fields(&mut o, &f).await;
+                Ok(o)
             }
             .await,
         )
@@ -1043,10 +1352,20 @@ impl TeetshServer {
                 if let Some(cy) = &a.cycle {
                     full["cycle"] = json!(cy);
                 }
-                self.api
-                    .request("PATCH", &format!("/sequences/{id}"), Some(full))
+                let grades = a.niveaux.clone().unwrap_or_default();
+                self.apply_programme(&mut full, &a.programme, None, &grades)
                     .await?;
-                Ok(json!({ "id": id, "titre": a.titre }))
+                if let Some(o) = full.as_object_mut() {
+                    for k in ["fichesDePrep", "permission", "peers", "pendingInvitations"] {
+                        o.remove(k);
+                    }
+                }
+                self.api
+                    .request("PATCH", &format!("/sequences/{id}"), Some(full.clone()))
+                    .await?;
+                let mut out = json!({ "id": id, "titre": a.titre });
+                self.add_programme_fields(&mut out, &full).await;
+                Ok(out)
             }
             .await,
         )
@@ -1078,14 +1397,19 @@ impl TeetshServer {
                 if let Some(cy) = &a.cycle {
                     full["cycle"] = json!(cy);
                 }
+                let grades: Vec<String> = arr(&full["niveaux"]).map(str_of).collect();
+                self.apply_programme(&mut full, &a.programme, None, &grades)
+                    .await?;
                 self.api
                     .request(
                         "PATCH",
                         &format!("/sequences/{}", a.sequence_id),
-                        Some(full),
+                        Some(full.clone()),
                     )
                     .await?;
-                Ok(json!({ "updated": a.sequence_id }))
+                let mut out = json!({ "updated": a.sequence_id });
+                self.add_programme_fields(&mut out, &full).await;
+                Ok(out)
             }
             .await,
         )
@@ -1111,11 +1435,16 @@ impl TeetshServer {
                     f["niveaux"] = json!(n);
                 }
                 f["phases"] = phases_body(a.phases.as_deref().unwrap_or(&[]));
+                let grades: Vec<String> = arr(&f["niveaux"]).map(str_of).collect();
+                self.apply_programme(&mut f, &a.programme, a.materiel.as_ref(), &grades)
+                    .await?;
                 let res = self
                     .api
                     .request("PATCH", &format!("{base}/{id}"), Some(fiche_body(f)))
                     .await?;
-                Ok(json!({ "created": format_fiche(&res, Format::Text) }))
+                let mut o = format_fiche(&res, Format::Text);
+                self.add_programme_fields(&mut o, &res).await;
+                Ok(json!({ "created": o }))
             }
             .await,
         )
@@ -1142,11 +1471,16 @@ impl TeetshServer {
                 if let Some(p) = &a.phases {
                     f["phases"] = phases_body(p);
                 }
+                let grades: Vec<String> = arr(&f["niveaux"]).map(str_of).collect();
+                self.apply_programme(&mut f, &a.programme, a.materiel.as_ref(), &grades)
+                    .await?;
                 let res = self
                     .api
                     .request("PATCH", &path, Some(fiche_body(f)))
                     .await?;
-                Ok(json!({ "updated": format_fiche(&res, Format::Text) }))
+                let mut o = format_fiche(&res, Format::Text);
+                self.add_programme_fields(&mut o, &res).await;
+                Ok(json!({ "updated": o }))
             }
             .await,
         )

@@ -70,10 +70,15 @@ Séquences / fiches de prep belong to the account, not to a class, so `TEETSH_WR
 - **Cahier journal**: `teetsh_get_cahier_journal`, `teetsh_create_seance`, `teetsh_update_seance`, `teetsh_delete_seance`, `teetsh_set_day_status`
 - **Emploi du temps**: `teetsh_get_emploi_du_temps`
 - **Élèves**: `teetsh_list_eleves`, `teetsh_add_eleves`, `teetsh_update_eleve`, `teetsh_delete_eleve`
+- **Programme officiel**: `teetsh_search_programme` (Discipline > Domaine > Sous-domaine > Objectif d'apprentissage, from the programme chosen in your Teetsh settings)
 - **Séquences / fiches de prep**: `teetsh_list_sequences`, `teetsh_get_sequence`, `teetsh_get_fiche_de_prep`, `teetsh_create_sequence`, `teetsh_update_sequence`, `teetsh_create_fiche_de_prep`, `teetsh_update_fiche_de_prep`, `teetsh_delete_sequence`, `teetsh_delete_fiche_de_prep`
 - **Anything else** (carnets de notes, programmations, appel, périodes, réunions…): `teetsh_api_request`
 
-Times are local (`YYYY-MM-DDTHH:MM`). Content accepts plain text (blank line = paragraph, `- ` = bullet) or HTML.
+Times are local (`YYYY-MM-DDTHH:MM`).
+
+Séances, fiches de prep and séquences take `discipline`, `domaine`, `sous_domaine` and `objectifs` (names matched ignoring case and accents, or ids; an objective that isn't in the programme is saved as a personal objective). Séances and fiches also take `materiel` (a list). Each field replaces its value; `[]` clears it.
+
+Content accepts plain text (blank line = paragraph, `- ` = bullet, `**gras**`, `*italique*`, `__souligné__`, `~~barré~~`), optionally mixed with inline HTML for colors and fonts (`<span style="color: #e03e2d">`, `background-color`, `font-size: 1.5rem`, `font-family`), or full HTML (headings, lists, tables, `text-align`).
 
 ## Development
 
